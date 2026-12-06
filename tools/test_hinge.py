@@ -109,6 +109,7 @@ def app(tmp_path, monkeypatch):
     monkeypatch.setattr(hinge, "wander", lambda folder: folder.mkdir(exist_ok=True) or [400])
     monkeypatch.setattr(hinge, "open_sheet", lambda hy, comment: sent.append(comment) or 700)
     monkeypatch.setattr(hinge, "send_like", lambda py: False)
+    monkeypatch.setattr(hinge, "screen_text", lambda: None)
     return sent
 
 
@@ -159,3 +160,47 @@ def test_auto_mode_does_not_like_after_stop_during_the_scan(app, monkeypatch):
     monkeypatch.setattr(hinge, "wander", lambda folder: folder.mkdir(exist_ok=True) or flag.append(1) or [400])
     hinge.run(5, "list", False, auto=True, say=lambda m: None, stopped=lambda: bool(flag))
     assert app == []
+
+
+def test_cap_must_be_in_range(app):
+    for bad in (0, hinge.MAX_CAP + 1):
+        with pytest.raises(hinge.Stop):
+            hinge.run(bad, "list", False, auto=True, say=lambda m: None)
+
+
+def test_temp_folder_is_removed_when_a_profile_fails(app, monkeypatch):
+    made = []
+    real = hinge.tempfile.mkdtemp
+    monkeypatch.setattr(hinge.tempfile, "mkdtemp", lambda: made.append(real()) or made[-1])
+
+    def boom(folder):
+        folder.mkdir(exist_ok=True)
+        raise hinge.Stop("no photo found on this profile")
+
+    monkeypatch.setattr(hinge, "wander", boom)
+    with pytest.raises(hinge.Stop):
+        hinge.run(5, "list", False, auto=True, say=lambda m: None)
+    assert made and not any(hinge.Path(m).exists() for m in made)
+
+
+def test_like_is_counted_even_if_saving_the_folder_fails(app, monkeypatch):
+    def broken_move(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(hinge.shutil, "move", broken_move)
+    hinge.run(1, "list", False, auto=True, say=lambda m: None)
+    assert hinge.liked_today() == 1
+
+
+def test_paid_like_sheet_stops_before_send(app, monkeypatch):
+    monkeypatch.setattr(hinge, "screen_text", lambda: "Send a Rose instead? Roses from $3.99 Send like anyway")
+    sent = []
+    monkeypatch.setattr(hinge, "send_like", lambda py: sent.append(py) or False)
+    with pytest.raises(hinge.Stop, match="cost"):
+        hinge.run(1, "list", False, auto=True, say=lambda m: None)
+    assert sent == [] and hinge.liked_today() == 0
+
+
+def test_free_like_sheet_is_allowed(monkeypatch):
+    monkeypatch.setattr(hinge, "screen_text", lambda: "Add a comment Send like Rose")
+    hinge.check_free_like(say=lambda m: None)

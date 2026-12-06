@@ -89,6 +89,7 @@ dependencies = [
     { name = "openai" },
     { name = "pillow" },
     { name = "pynput" },
+    { name = "pyobjc-framework-quartz", marker = "sys_platform == 'darwin'" },
 ]
 
 [package.dev-dependencies]
@@ -103,6 +104,7 @@ requires-dist = [
     { name = "openai", specifier = ">=3.20.0" },
     { name = "pillow", specifier = ">=12.3.0" },
     { name = "pynput", specifier = ">=1.8.2" },
+    { name = "pyobjc-framework-quartz", marker = "sys_platform == 'darwin'", specifier = ">=11.0" },
 ]
 
 [package.metadata.requires-dev]

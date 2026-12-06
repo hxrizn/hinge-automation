@@ -7,6 +7,7 @@ import random
 import re
 import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import time
@@ -15,7 +16,7 @@ from pathlib import Path
 from PIL import Image, ImageChops, ImageDraw, ImageStat
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "capture"))
-from hinge_capture import photo_comment, resolve_provider, window_png
+from hinge_capture import adb_path, emulator_png, photo_comment, resolve_provider
 
 AVD = os.environ.get("HINGE_AVD", "Medium_Phone_API_35")
 PORT = int(os.environ.get("HINGE_CONSOLE_PORT", "5554"))
@@ -29,6 +30,11 @@ COMMENTS = Path(__file__).resolve().parents[1] / "prompts.txt"
 PEOPLE = Path(__file__).resolve().parents[1] / "people"
 LOG = PEOPLE / "likes.log"
 LAST = Path(tempfile.gettempdir(), "hinge_last.png")
+SERIAL = f"emulator-{PORT}"
+MAX_CAP = 25
+DEFAULT_CAP = int(os.environ.get("HINGE_DAILY_CAP", "5"))
+# Words that mean the like sheet is asking for money or a paid item instead of a plain like.
+PAID = re.compile(r"[$\u00a3\u20ac]\s?\d|\b(buy|purchase|subscribe|subscription|hingex|boost|per (week|month))\b", re.I)
 
 
 class Stop(Exception):
@@ -122,7 +128,7 @@ def flick(back_ok):
 
 
 def screen():
-    return window_png(f"{WINDOW}:{PORT}")
+    return emulator_png(f"{WINDOW}:{PORT}", SERIAL)
 
 
 def frame(png):
@@ -355,6 +361,30 @@ def open_sheet(hy, comment):
     return py
 
 
+def screen_text():
+    """Visible text from the UI hierarchy, or None if adb or uiautomator is unavailable."""
+    try:
+        run = subprocess.run([adb_path(), "-s", SERIAL, "exec-out", "uiautomator", "dump", "/dev/tty"],
+                             capture_output=True, timeout=15)
+    except (RuntimeError, OSError, subprocess.TimeoutExpired):
+        return None
+    xml = run.stdout.decode("utf-8", "replace")
+    if run.returncode != 0 or "<hierarchy" not in xml:
+        return None
+    return " ".join(re.findall(r'(?:text|content-desc)="([^"]+)"', xml))
+
+
+def check_free_like(say=print):
+    """Stop before tapping Send if the sheet mentions a price or a paid feature."""
+    text = screen_text()
+    if text is None:
+        say("could not read the screen text to check the like is free; check the first one yourself")
+        return
+    m = PAID.search(text)
+    if m:
+        raise Stop(f"the like sheet mentions {m.group(0)!r} - it may cost something, so nothing was sent")
+
+
 def send_like(py):
     tap(263 * SX, py * SY)
     rose, start = False, time.time()
@@ -420,7 +450,31 @@ def model_comment(hy, provider, say):
         return None
 
 
+def record_like(folder, which, comment):
+    """Append to likes.log first: it is what the daily cap counts, so it must not be lost
+    if writing the profile folder fails afterwards."""
+    ts = time.strftime("%Y-%m-%d %H:%M:%S")
+    PEOPLE.mkdir(parents=True, exist_ok=True)
+    with LOG.open("a", encoding="utf-8") as f:
+        f.write(f"{ts}\t{folder.name}\t{which}\t{comment or ''}\n")
+    return ts
+
+
+def write_profile(folder, ts, which, comment, rose):
+    said = f'comment: "{comment}"' if comment else "no comment"
+    (folder / "profile.md").write_text(
+        f"# (not read)\n\nSeen: {ts[:10]} (Discover, tools/hinge.py run)\n\n## Actions\n"
+        f"- {ts[:16]}: Like sent on the {which} photo, {said}. "
+        f"{'The Rose sheet appeared; Send Like anyway was tapped.' if rose else 'No Rose prompt appeared.'}\n", encoding="utf-8")
+
+
+def check_cap(cap):
+    if not 1 <= cap <= MAX_CAP:
+        raise Stop(f"cap must be between 1 and {MAX_CAP}")
+
+
 def run(cap, source, full, auto=False, provider="auto", ask=input, say=print, stopped=lambda: False):
+    check_cap(cap)
     comments = [line.strip() for line in COMMENTS.read_text().splitlines() if line.strip()]
     for c in comments:
         if not (c.isascii() and c.isprintable()):
@@ -436,57 +490,63 @@ def run(cap, source, full, auto=False, provider="auto", ask=input, say=print, st
             say(f"daily cap of {cap} likes reached")
             return
         tmp = Path(tempfile.mkdtemp())
-        say("scanning profile...")
-        rewind()
-        if full:
-            views = scroll(tmp)
-            top, photos = map_profile(views)
-            if not photos:
-                shutil.rmtree(tmp)
-                raise Stop("no photos found - is a profile on screen?")
-            question = f"{len(photos)} photos. like?"
-        else:
-            here = wander(tmp)
-            question = f"stopped here, {len(here)} photo(s) on screen. like one?"
-        ans = ""
-        if auto:
-            say(f"{question} auto: yes")
-            pause(4, 12)
-            ans = "q" if stopped() else "y"
-        while ans not in ("y", "n", "q"):
-            ans = ask(f"{question} [y/n/q] ").strip().lower()
-        if ans == "q":
-            shutil.rmtree(tmp)
-            return
-        if ans == "n":
-            shutil.rmtree(tmp)
-            skip()
-            pause(2, 6)
-            continue
-        comment = None if source == "none" else random.choice(comments)
-        if full:
-            which = random.choice(["first", "second", "last"] if len(photos) > 2 else ["first", "last"])
-            hy = goto(photos[{"first": 0, "second": 1, "last": -1}[which]], top, views[-1])
-        else:
-            which, hy = "on-screen", random.choice(here)
-        if source == "model":
-            comment = model_comment(hy, provider, say) or comment
-        if comment and not auto:
-            comment = edit_comment(comment, ask, say)
-        say(f"liking the {which} photo: {comment or 'no comment'!r}")
-        rose = send_like(open_sheet(hy, comment))
-        ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        said = f'comment: "{comment}"' if comment else "no comment"
-        folder = PEOPLE / time.strftime("%Y-%m-%d_%H%M%S")
+        try:
+            if not one_profile(tmp, cap, source, full, auto, provider, comments, ask, say, stopped):
+                return
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+def one_profile(tmp, cap, source, full, auto, provider, comments, ask, say, stopped):
+    """Handle the profile on screen. Returns False when the run should end."""
+    say("scanning profile...")
+    rewind()
+    if full:
+        views = scroll(tmp)
+        top, photos = map_profile(views)
+        if not photos:
+            raise Stop("no photos found - is a profile on screen?")
+        question = f"{len(photos)} photos. like?"
+    else:
+        here = wander(tmp)
+        question = f"stopped here, {len(here)} photo(s) on screen. like one?"
+    ans = ""
+    if auto:
+        say(f"{question} auto: yes")
+        pause(4, 12)
+        ans = "q" if stopped() else "y"
+    while ans not in ("y", "n", "q"):
+        ans = ask(f"{question} [y/n/q] ").strip().lower()
+    if ans == "q":
+        return False
+    if ans == "n":
+        skip()
+        pause(2, 6)
+        return True
+    comment = None if source == "none" else random.choice(comments)
+    if full:
+        which = random.choice(["first", "second", "last"] if len(photos) > 2 else ["first", "last"])
+        hy = goto(photos[{"first": 0, "second": 1, "last": -1}[which]], top, views[-1])
+    else:
+        which, hy = "on-screen", random.choice(here)
+    if source == "model":
+        comment = model_comment(hy, provider, say) or comment
+    if comment and not auto:
+        comment = edit_comment(comment, ask, say)
+    say(f"liking the {which} photo: {comment or 'no comment'!r}")
+    py = open_sheet(hy, comment)
+    check_free_like(say)
+    rose = send_like(py)
+    folder = PEOPLE / time.strftime("%Y-%m-%d_%H%M%S")
+    ts = record_like(folder, which, comment)
+    try:
         shutil.move(tmp, folder)
-        (folder / "profile.md").write_text(
-            f"# (not read)\n\nSeen: {ts[:10]} (Discover, tools/hinge.py run)\n\n## Actions\n"
-            f"- {ts[:16]}: Priority Like sent on the {which} photo, {said}. "
-            f"{'The Rose sheet appeared; Send Like anyway was tapped.' if rose else 'No Rose prompt appeared.'}\n", encoding="utf-8")
-        with LOG.open("a", encoding="utf-8") as f:
-            f.write(f"{ts}\t{folder.name}\t{which}\t{comment or ''}\n")
-        say(f"sent ({liked_today()}/{cap} today), saved to {folder}")
-        pause(3, 8)
+        write_profile(folder, ts, which, comment, rose)
+    except OSError as e:
+        say(f"like logged, but saving the profile folder failed: {e}")
+    say(f"sent ({liked_today()}/{cap} today), saved to {folder}")
+    pause(3, 8)
+    return True
 
 
 def main():
@@ -502,7 +562,8 @@ def main():
     s.add_argument("x", type=int)
     s.add_argument("y", type=int)
     s = sub.add_parser("run")
-    s.add_argument("--cap", type=int, default=5)
+    s.add_argument("--cap", type=int, default=DEFAULT_CAP,
+                   help=f"likes per day, 1-{MAX_CAP} (default from HINGE_DAILY_CAP in .env, else 5)")
     words = s.add_mutually_exclusive_group()
     words.add_argument("--no-comment", action="store_true")
     words.add_argument("--model", action="store_true")

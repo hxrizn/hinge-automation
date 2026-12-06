@@ -9,6 +9,7 @@ dependencies = [
     "openai>=3.20.0",
     "pillow>=12.3.0",
     "pynput>=1.8.2",
+    "pyobjc-framework-quartz>=11.0; sys_platform == 'darwin'",
 ]
 
 [dependency-groups]

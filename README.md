@@ -4,7 +4,7 @@
 
 # hinge-automation
 
-A Hinge helper that runs Hinge in the Android emulator on your Windows PC. It
+A Hinge helper that runs Hinge in the Android emulator on your Windows PC or Mac. It
 scrolls each profile the way a person would, picks a photo and sends a like,
 with a comment from your own list, one written by a vision model, or none.
 By default it asks you before every like; an auto mode likes on its own up to a
@@ -55,7 +55,7 @@ stopped here, 1 photo(s) on screen. like one? [y/n/q] q
 
 The tool finds buttons from pixels, so it is tuned to one setup:
 
-- Windows 11
+- Windows 11 (tuned and tested), or macOS (adb screen capture, untested on real hardware; see below)
 - Android Studio emulator, **Medium Phone** (1080x2400), **API 35 Google Play** image
 - Hinge 10.4.0, English, light theme
 - Python 3.11+ with [uv](https://docs.astral.sh/uv/); Node.js 22.5+ for the MCP server
@@ -78,6 +78,23 @@ copy .env.example .env     # optional: pick the vision model provider
 
 uv run python tools\ui.py  # opens the web front end
 ```
+
+On macOS (or Linux) use `run-hinge.sh` instead:
+
+```bash
+./run-hinge.sh             # boot the emulator
+./run-hinge.sh --install   # first time: install Hinge, then sign in
+uv run python tools/ui.py
+```
+
+Outside Windows, screens come from `adb exec-out screencap` rather than the
+emulator window (`HINGE_SCREEN` in `.env` overrides this). The pixel checks were
+tuned on Windows window captures, so try ask mode first and check the first few
+likes on screen.
+
+The daily cap defaults to 5. Set `HINGE_DAILY_CAP` in `.env` to change the
+default, or change it per run with `--cap` or the **Daily cap** field in the web
+page. It must be between 1 and 25.
 
 Keep the emulator window open (it may sit behind other windows, but not minimized).
 Full steps are in [docs/getting-started.md](docs/getting-started.md).
@@ -107,7 +124,8 @@ which is gitignored. Details: [docs/usage.md](docs/usage.md).
 ├── pixi/               static landing page (index.html)
 ├── prompts.txt         your comment list
 ├── .env.example        provider, API keys, model and emulator settings
-├── run-hinge.ps1       emulator launcher
+├── run-hinge.ps1       emulator launcher (Windows)
+├── run-hinge.sh        emulator launcher (macOS / Linux)
 └── people/             local records of sent likes (gitignored)
 ```
 

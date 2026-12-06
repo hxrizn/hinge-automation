@@ -152,7 +152,63 @@ def load_preferences(conn: sqlite3.Connection) -> str:
     return "\n".join(f"- {r['category']}: {r['value']}" for r in rows)
 
 
+def adb_path() -> str:
+    """Find adb: $ADB, then the SDK from ANDROID_HOME/ANDROID_SDK_ROOT, then PATH, then the
+    default SDK folder Android Studio uses on Windows, macOS and Linux."""
+    if os.environ.get("ADB"):
+        return os.environ["ADB"]
+    exe = "adb.exe" if sys.platform == "win32" else "adb"
+    roots = [os.environ.get("ANDROID_HOME"), os.environ.get("ANDROID_SDK_ROOT")]
+    if sys.platform == "win32":
+        roots.append(os.path.join(os.environ.get("LOCALAPPDATA", ""), "Android", "Sdk"))
+    elif sys.platform == "darwin":
+        roots.append(str(Path.home() / "Library" / "Android" / "sdk"))
+    else:
+        roots.append(str(Path.home() / "Android" / "Sdk"))
+    for root in filter(None, roots[:2]):
+        cand = Path(root) / "platform-tools" / exe
+        if cand.exists():
+            return str(cand)
+    found = shutil.which("adb")
+    if found:
+        return found
+    for root in filter(None, roots[2:]):
+        cand = Path(root) / "platform-tools" / exe
+        if cand.exists():
+            return str(cand)
+    raise RuntimeError("adb not found - install Android platform-tools or set ANDROID_HOME")
+
+
+def adb_png(serial: str | None = None) -> bytes:
+    """Screenshot of the device through `adb exec-out screencap -p` (works on every OS)."""
+    cmd = [adb_path()] + (["-s", serial] if serial else []) + ["exec-out", "screencap", "-p"]
+    run = subprocess.run(cmd, capture_output=True, timeout=20)
+    if run.returncode != 0 or not run.stdout.startswith(b"\x89PNG"):
+        err = run.stderr.decode(errors="replace").strip()[:300]
+        raise RuntimeError(f"adb screencap failed ({run.returncode}): {err or 'no PNG returned'}")
+    return run.stdout
+
+
+def screen_source() -> str:
+    """'window' (Win32 capture of the emulator window) or 'adb'. Windows keeps the window
+    capture the pixel constants were tuned on; other systems use adb. HINGE_SCREEN overrides."""
+    choice = os.environ.get("HINGE_SCREEN", "auto").lower()
+    if choice in ("window", "adb"):
+        return choice
+    return "window" if sys.platform == "win32" else "adb"
+
+
+def emulator_png(title: str, serial: str | None = None) -> bytes:
+    if screen_source() == "window":
+        return window_png(title)
+    return adb_png(serial)
+
+
 def window_region(title: str) -> tuple[int, int, int, int]:
+    if sys.platform == "darwin":
+        return _mac_window_region(title)
+    if sys.platform != "win32":
+        raise RuntimeError("--window is supported on Windows and macOS; use --region or --adb here")
     import ctypes
     from ctypes import wintypes
 
@@ -186,7 +242,42 @@ def window_region(title: str) -> tuple[int, int, int, int]:
     return (origin.x, origin.y, rect.right, rect.bottom)
 
 
+def _mac_windows() -> list[dict]:
+    try:
+        import Quartz
+    except ImportError as e:
+        raise RuntimeError("window capture on macOS needs pyobjc-framework-Quartz (uv sync installs it)") from e
+    opts = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements
+    return list(Quartz.CGWindowListCopyWindowInfo(opts, Quartz.kCGNullWindowID) or [])
+
+
+def _mac_title(w: dict) -> str:
+    return " - ".join(filter(None, (w.get("kCGWindowOwnerName"), w.get("kCGWindowName"))))
+
+
+def _mac_window_region(title: str) -> tuple[int, int, int, int]:
+    for w in _mac_windows():
+        if title.lower() in _mac_title(w).lower() and w.get("kCGWindowLayer", 0) == 0:
+            b = w["kCGWindowBounds"]
+            x, y, width, height = (int(b[k]) for k in ("X", "Y", "Width", "Height"))
+            if width < 50 or height < 50:
+                raise RuntimeError(f"window {_mac_title(w)!r} is {width}x{height} - minimized?")
+            return (x, y, width, height)
+    raise RuntimeError(
+        f"no visible window matching {title!r} - is the emulator running? "
+        "(macOS also needs Screen Recording permission for your terminal)"
+    )
+
+
 def list_windows() -> None:
+    if sys.platform == "darwin":
+        print("visible windows:")
+        for w in _mac_windows():
+            if w.get("kCGWindowLayer", 0) == 0 and _mac_title(w):
+                print(f"  {_mac_title(w)}")
+        return
+    if sys.platform != "win32":
+        raise RuntimeError("--list-windows is supported on Windows and macOS")
     import ctypes
     from ctypes import wintypes
 
@@ -207,6 +298,8 @@ def list_windows() -> None:
 
 
 def window_png(title: str) -> bytes:
+    if sys.platform != "win32":
+        raise RuntimeError("window_png is Windows-only; set HINGE_SCREEN=adb")
     import ctypes
     from ctypes import wintypes
 
@@ -485,6 +578,16 @@ def persist(conn: sqlite3.Connection, data: dict) -> tuple[int, bool]:
 
 
 def to_clipboard(text: str) -> None:
+    if sys.platform != "win32":
+        if sys.platform == "darwin":
+            cmds = [["pbcopy"]]
+        else:
+            cmds = [["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "--clipboard", "--input"]]
+        for cmd in cmds:
+            if shutil.which(cmd[0]):
+                subprocess.run(cmd, input=text.encode("utf-8"), check=True)
+                return
+        raise RuntimeError("no clipboard tool found (install wl-clipboard or xclip)")
     import ctypes
     from ctypes import wintypes
 
@@ -529,9 +632,13 @@ def run_once(
     image: str | None = None,
     window: str | None = None,
     provider: str = "anthropic",
+    adb: bool = False,
+    serial: str | None = None,
 ) -> None:
     if image:
         png = shrink(Path(image).read_bytes())
+    elif adb:
+        png = shrink(adb_png(serial))
     else:
         png = shrink(grab(window_region(window) if window else region, monitor))
     data = analyze(png, load_preferences(conn), provider)
@@ -562,6 +669,8 @@ def main() -> int:
         default=os.environ.get("HINGE_WINDOW"),
         help="grab this window by title substring, tracked as it moves (e.g. scrcpy)",
     )
+    ap.add_argument("--adb", action="store_true", help="grab the device screen through adb instead of a window (any OS)")
+    ap.add_argument("--serial", default=os.environ.get("ANDROID_SERIAL"), help="adb device serial, e.g. emulator-5554")
     ap.add_argument("--list-windows", action="store_true", help="print visible window titles and exit")
     ap.add_argument("--monitor", type=int, default=1, help="mss monitor index (0 = all)")
     ap.add_argument("--hotkey", default="<ctrl>+<alt>+h")
@@ -574,6 +683,8 @@ def main() -> int:
     )
     args = ap.parse_args()
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    if sys.platform == "darwin" and args.hotkey == "<ctrl>+<alt>+h":
+        print("macOS: the hotkey needs Accessibility permission for your terminal (System Settings > Privacy & Security)")
     if args.list_windows:
         list_windows()
         return 0
@@ -585,12 +696,12 @@ def main() -> int:
     if args.once or args.image:
         if not args.image:
             time.sleep(args.delay)
-        run_once(conn, region, args.monitor, args.image, args.window, provider)
+        run_once(conn, region, args.monitor, args.image, args.window, provider, args.adb, args.serial)
         return 0
 
     from pynput import keyboard
 
-    source = f"window {args.window!r}" if args.window else (f"region {region}" if region else f"monitor {args.monitor}")
+    source = "adb screen" if args.adb else f"window {args.window!r}" if args.window else (f"region {region}" if region else f"monitor {args.monitor}")
     model = {"anthropic": MODEL, "openai": OPENAI_MODEL, "claude-cli": CLAUDE_CLI_MODEL}[provider]
     print(f"listening on {args.hotkey} - capturing {source} - ctrl+c here to quit")
     print(f"model: {model}")
@@ -599,7 +710,7 @@ def main() -> int:
     def fire():
         try:
             time.sleep(args.delay)
-            run_once(conn, region, args.monitor, None, args.window, provider)
+            run_once(conn, region, args.monitor, None, args.window, provider, args.adb, args.serial)
         except Exception as exc:
             print(f"failed: {exc}", file=sys.stderr)
 

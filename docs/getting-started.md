@@ -7,7 +7,7 @@ setup it was tuned on. Other setups may work but are not tested.
 
 | Part | Supported | Why it matters |
 | --- | --- | --- |
-| OS | Windows 11 | Window capture and window placement use Win32 APIs |
+| OS | Windows 11 (tested); macOS (uses adb screen capture, not yet tested on real hardware) | Windows captures the emulator window; macOS and Linux read the screen through `adb exec-out screencap`. On macOS, `capture/ --window` needs Screen Recording permission and the hotkey needs Accessibility permission for your terminal |
 | Emulator | Android Studio emulator | Touch and typing go through its console on `127.0.0.1:5554` |
 | Device profile | Medium Phone, 1080x2400 | Coordinates and pixel checks assume this screen shape |
 | System image | API 35, Google Play | Hinge installs from the Play Store; no root needed |
