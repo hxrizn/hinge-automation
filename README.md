@@ -79,18 +79,46 @@ copy .env.example .env     # optional: pick the vision model provider
 uv run python tools\ui.py  # opens the web front end
 ```
 
-On macOS (or Linux) use `run-hinge.sh` instead:
+### macOS
 
-```bash
-./run-hinge.sh             # boot the emulator
-./run-hinge.sh --install   # first time: install Hinge, then sign in
-uv run python tools/ui.py
-```
+Not yet tested on a real Mac; see the note at the end of this section.
 
-Outside Windows, screens come from `adb exec-out screencap` rather than the
-emulator window (`HINGE_SCREEN` in `.env` overrides this). The pixel checks were
-tuned on Windows window captures, so try ask mode first and check the first few
-likes on screen.
+1. Install [Android Studio](https://developer.android.com/studio), then in
+   Device Manager create a **Medium Phone** device with the **API 35, Google
+   Play** system image (arm64 on Apple Silicon). Run it once from Android
+   Studio, then close it.
+2. Install the command line tools:
+   ```bash
+   brew install uv                       # or: curl -LsSf https://astral.sh/uv/install.sh | sh
+   export ANDROID_HOME="$HOME/Library/Android/sdk"   # add this to ~/.zshrc
+   ```
+3. Get the code and the Python environment:
+   ```bash
+   git clone https://github.com/hxrizn/hinge-automation.git
+   cd hinge-automation
+   uv sync
+   cp .env.example .env                  # optional: model provider, HINGE_DAILY_CAP, HINGE_AVD
+   ```
+4. Boot the emulator and install Hinge (first time only for `--install`):
+   ```bash
+   ./run-hinge.sh                        # --avd NAME if your AVD isn't Medium_Phone_API_35
+   ./run-hinge.sh --install              # sign in to Google Play, tap Install, then sign in to Hinge
+   ```
+5. Open a profile in Hinge, then start the helper:
+   ```bash
+   uv run python tools/ui.py             # web page, or:
+   uv run python tools/hinge.py run --cap 5
+   ```
+6. Optional: run `./run-hinge.sh --capture` for the hotkey that drafts an opener. macOS asks for
+   **Accessibility** permission for your terminal (System Settings > Privacy &
+   Security) so the hotkey works.
+
+On macOS and Linux, screens are read through `adb exec-out screencap` rather
+than from the emulator window (`HINGE_SCREEN` in `.env` overrides this). The
+pixel checks were tuned on Windows window captures, so start in ask mode and
+check the first few likes on screen. If it stops with "lost track" or "like
+sheet not found", the pixel constants need re-tuning for adb screenshots; see
+[docs/contributing.md](docs/contributing.md).
 
 The daily cap defaults to 5. Set `HINGE_DAILY_CAP` in `.env` to change the
 default, or change it per run with `--cap` or the **Daily cap** field in the web
