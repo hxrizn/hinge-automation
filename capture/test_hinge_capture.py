@@ -166,3 +166,41 @@ def test_load_env_fills_only_unset_variables(tmp_path, monkeypatch):
     assert os.environ["HINGE_PROVIDER"] == "shell"
     assert "HINGE_AVD" not in os.environ
     hc.load_env(tmp_path / "missing.env")
+
+
+def test_adb_path_prefers_android_home(tmp_path, monkeypatch):
+    exe = "adb.exe" if hc.sys.platform == "win32" else "adb"
+    (tmp_path / "platform-tools").mkdir()
+    (tmp_path / "platform-tools" / exe).write_text("")
+    monkeypatch.delenv("ADB", raising=False)
+    monkeypatch.setenv("ANDROID_HOME", str(tmp_path))
+    assert hc.adb_path() == str(tmp_path / "platform-tools" / exe)
+
+
+def test_adb_png_rejects_non_png_output(monkeypatch):
+    class Done:
+        returncode, stdout, stderr = 0, b"error: no devices", b""
+
+    monkeypatch.setattr(hc, "adb_path", lambda: "adb")
+    monkeypatch.setattr(hc.subprocess, "run", lambda *a, **k: Done())
+    with pytest.raises(RuntimeError, match="screencap"):
+        hc.adb_png("emulator-5554")
+
+
+def test_screen_source_defaults_by_platform(monkeypatch):
+    monkeypatch.delenv("HINGE_SCREEN", raising=False)
+    monkeypatch.setattr(hc.sys, "platform", "darwin")
+    assert hc.screen_source() == "adb"
+    monkeypatch.setattr(hc.sys, "platform", "win32")
+    assert hc.screen_source() == "window"
+    monkeypatch.setenv("HINGE_SCREEN", "adb")
+    assert hc.screen_source() == "adb"
+
+
+def test_clipboard_uses_pbcopy_on_mac(monkeypatch):
+    calls = []
+    monkeypatch.setattr(hc.sys, "platform", "darwin")
+    monkeypatch.setattr(hc.shutil, "which", lambda c: "/usr/bin/" + c)
+    monkeypatch.setattr(hc.subprocess, "run", lambda cmd, **k: calls.append((cmd, k["input"])))
+    hc.to_clipboard("hey there")
+    assert calls == [(["pbcopy"], b"hey there")]

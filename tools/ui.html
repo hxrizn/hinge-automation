@@ -295,7 +295,7 @@
     <div class="row"><span>Scroll</span>
       <div class="seg" data-key="full"><button data-value="false">Random depth</button><button data-value="true">Whole profile</button></div>
     </div>
-    <div class="row"><span>Daily cap</span><input type="number" id="cap" min="1" max="100" value="5"></div>
+    <div class="row"><span>Daily cap</span><input type="number" id="cap" min="1" max="25" value="5"></div>
     <p class="warn" id="cap-note"></p>
     <details>
       <summary>My comment list (prompts.txt)</summary>
@@ -310,6 +310,7 @@
 </div>
 
 <script>
+const TOKEN = document.querySelector('meta[name="hinge-token"]').content;
 const $ = (id) => document.getElementById(id);
 const NS = "http://www.w3.org/2000/svg";
 const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -367,7 +368,11 @@ if (!reduced) requestAnimationFrame(frame);
 
 const settings = { auto: "false", source: "list", full: "false" };
 try { Object.assign(settings, JSON.parse(localStorage.getItem("hinge-settings") || "{}")); } catch (e) {}
-try { $("cap").value = localStorage.getItem("hinge-cap") || 5; } catch (e) {}
+const capMeta = document.querySelector('meta[name="hinge-cap"]');
+const DEFAULT_CAP = Number(capMeta?.content) || 5, MAX_CAP = Number(capMeta?.dataset.max) || 25;
+$("cap").max = MAX_CAP;
+$("cap").value = DEFAULT_CAP;
+try { $("cap").value = Math.min(MAX_CAP, Number(localStorage.getItem("hinge-cap")) || DEFAULT_CAP); } catch (e) {}
 let running = false, pending = null, suggestion = "", today = 0, cap = 5, lastLine = "", screenUp = false;
 
 function paintSettings() {
@@ -380,7 +385,8 @@ function paintSettings() {
   $("cap").disabled = running;
   $("auto-note").textContent = settings.auto === "true" ? "Auto likes every profile it scans until the daily cap, without asking." : "";
   const c = Number($("cap").value) || 0;
-  $("cap-note").textContent = !running && today >= c ? `Already ${today} today. Raise the cap above ${today} to like more.` : "";
+  $("cap-note").textContent = !running && (c < 1 || c > MAX_CAP) ? `The daily cap must be between 1 and ${MAX_CAP}.`
+    : !running && today >= c ? `Already ${today} today. Raise the cap above ${today} to like more.` : "";
 }
 
 document.querySelectorAll(".seg").forEach((seg) => seg.addEventListener("click", (e) => {
@@ -399,21 +405,24 @@ function togglePanel(open) {
 $("open-panel").addEventListener("click", () => togglePanel(!$("panel").classList.contains("on")));
 
 async function post(path, body) {
-  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+  const r = await fetch(path, { method: "POST", headers: { "Content-Type": "application/json", "X-Hinge-Token": TOKEN }, body: JSON.stringify(body || {}) });
   return r.json();
 }
 
-$("go").addEventListener("click", () => {
+$("go").addEventListener("click", async () => {
   if (running) return post("/stop");
+  const c = Number($("cap").value);
+  if (!(c >= 1 && c <= MAX_CAP)) { togglePanel(true); return paintSettings(); }
   try { localStorage.setItem("hinge-cap", $("cap").value); } catch (e) {}
   togglePanel(false);
-  post("/start", {
-    cap: Number($("cap").value) || 5,
+  const r = await post("/start", {
+    cap: c,
     auto: settings.auto === "true",
     full: settings.full === "true",
     source: settings.source,
     provider: "auto",
   });
+  if (r.error) { togglePanel(true); $("cap-note").textContent = r.error; }
 });
 
 function press(k) {
@@ -469,7 +478,7 @@ function render() {
 let lastLog = "";
 async function poll() {
   try {
-    const s = await (await fetch("/state")).json();
+    const s = await (await fetch("/state", { headers: { "X-Hinge-Token": TOKEN } })).json();
     running = s.running;
     pending = s.pending;
     cap = running ? s.cap : Number($("cap").value) || s.cap;
@@ -491,10 +500,10 @@ function refreshScreen() {
   const img = new Image();
   img.onload = () => { $("screen").src = img.src; screenUp = true; $("screenbox").classList.add("live"); setTimeout(refreshScreen, 1000); };
   img.onerror = () => { screenUp = false; $("screenbox").classList.remove("live"); setTimeout(refreshScreen, 3000); };
-  img.src = "/frame.png?t=" + Date.now();
+  img.src = "/frame.png?k=" + encodeURIComponent(TOKEN) + "&t=" + Date.now();
 }
 
-fetch("/prompts").then((r) => r.json()).then((p) => { $("prompts").value = p.text; });
+fetch("/prompts", { headers: { "X-Hinge-Token": TOKEN } }).then((r) => r.json()).then((p) => { $("prompts").value = p.text; });
 $("save-prompts").addEventListener("click", async () => {
   const r = await post("/prompts", { text: $("prompts").value });
   $("saved").textContent = r.error ? r.error : "Saved";
